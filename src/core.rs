@@ -25,6 +25,8 @@ use std::time::{Duration, SystemTime};
 use std::vec;
 
 pub(crate) const DATA_DIR: &str = "/usr/local/pithos/data";
+pub(crate) const MAX_KEY_LEN: usize = u16::MAX as usize;
+pub(crate) const MAX_VALUE_LEN: usize = u32::MAX as usize;
 
 #[derive(Clone, Debug)]
 pub(crate) struct CoreOptions {
@@ -187,6 +189,10 @@ pub(crate) struct CoreStorageInner<B> {
 pub(crate) enum OrchestrationError {
     #[error("Key not present")]
     KeyNotFound,
+    #[error("Key is longer than {MAX_KEY_LEN} bytes")]
+    KeyTooLarge,
+    #[error("Value is longer than {MAX_VALUE_LEN} bytes")]
+    ValueTooLarge,
     #[error("Data directory unavailable")]
     MissingDataDir,
     #[error("Underlying storage system unavailable")]
@@ -250,7 +256,10 @@ where
         let wal_base = options.data_dir.join(memtable::WAL_DIR);
         for id in &unflushed {
             let wal_dir = wal_base.join(id.to_string());
-            for op in wal::read_ops(&wal_dir) {
+            let ops = wal::read_ops(&wal_dir)
+                .unwrap_or_else(|e| panic!("Unable to replay WAL {}: {e}", wal_dir.display()));
+
+            for op in ops {
                 match op {
                     wal::Op::Put(key, val) => {
                         let _ = memtable.put(&Bytes::from(key), &Bytes::from(val));
@@ -332,6 +341,14 @@ where
     }
 
     pub(crate) fn put(&self, key: Bytes, value: Bytes) -> Result<(), OrchestrationError> {
+        if key.len() > MAX_KEY_LEN {
+            return Err(OrchestrationError::KeyTooLarge);
+        }
+
+        if value.len() > MAX_VALUE_LEN {
+            return Err(OrchestrationError::ValueTooLarge);
+        }
+
         let state = self.state.load();
 
         match state.memtable.put(&key, &value) {
@@ -400,6 +417,10 @@ where
     }
 
     pub(crate) fn delete(&self, key: Bytes) -> Result<(), OrchestrationError> {
+        if key.len() > MAX_KEY_LEN {
+            return Err(OrchestrationError::KeyTooLarge);
+        }
+
         let state = self.state.load();
 
         state
@@ -788,7 +809,7 @@ mod tests {
 
     fn init_storage<B: InMemoryBuffer + Clone + Send + Sync + 'static>(
         size: usize,
-        path: PathBuf,
+        path: &Path,
     ) -> CoreStorageInner<B> {
         let options = CoreOptions {
             max_memtable_size: size,
@@ -803,7 +824,7 @@ mod tests {
     fn storage_stores_key_value_pair_in_memtable() {
         let tempdir = TempDir::new().unwrap();
         let path = tempdir.path();
-        let storage = init_storage::<TestMemtable>(memtable::MAX_TABLE_SIZE, path.to_path_buf());
+        let storage = init_storage::<TestMemtable>(memtable::MAX_TABLE_SIZE, path);
 
         let result = storage.put(TEST_KEY.into(), TEST_VALUE.into());
         assert!(result.is_ok());
@@ -813,7 +834,7 @@ mod tests {
     fn storage_retrieves_value_from_memtable() {
         let tempdir = TempDir::new().unwrap();
         let path = tempdir.path();
-        let storage = init_storage::<TestMemtable>(memtable::MAX_TABLE_SIZE, path.to_path_buf());
+        let storage = init_storage::<TestMemtable>(memtable::MAX_TABLE_SIZE, path);
 
         let result = storage.get(TEST_KEY.into());
         assert!(result.is_ok());
@@ -825,10 +846,22 @@ mod tests {
     fn storage_deletes_value_from_memtable() {
         let tempdir = TempDir::new().unwrap();
         let path = tempdir.path();
-        let storage = init_storage::<TestMemtable>(memtable::MAX_TABLE_SIZE, path.to_path_buf());
+        let storage = init_storage::<TestMemtable>(memtable::MAX_TABLE_SIZE, path);
 
         let result = storage.delete(TEST_KEY.into());
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn reject_oversized_keys() {
+        let tempdir = TempDir::new().unwrap();
+        let storage = init_storage::<TestMemtable>(memtable::MAX_TABLE_SIZE, tempdir.path());
+        let large_key = Bytes::from(vec![b'$'; MAX_KEY_LEN + 1]);
+
+        assert!(matches!(
+            storage.put(large_key.clone(), Bytes::from("value")),
+            Err(OrchestrationError::KeyTooLarge),
+        ))
     }
 
     #[test]
@@ -876,7 +909,7 @@ mod tests {
 
         let tempdir = TempDir::new().unwrap();
         let path = tempdir.path();
-        let storage = init_storage::<SmallMemtable>(3, path.to_path_buf());
+        let storage = init_storage::<SmallMemtable>(3, path);
 
         let result = storage.put(TEST_KEY.into(), TEST_VALUE.into());
         assert!(result.is_ok());

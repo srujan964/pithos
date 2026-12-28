@@ -28,12 +28,14 @@ impl From<&Op> for u8 {
 #[non_exhaustive]
 enum WalVersion {
     V1 = 1,
+    V2 = 2,
 }
 
 impl From<WalVersion> for u8 {
     fn from(value: WalVersion) -> Self {
         match value {
             WalVersion::V1 => 1,
+            WalVersion::V2 => 2,
         }
     }
 }
@@ -48,7 +50,7 @@ struct WalEntry {
 #[derive(Debug, Clone)]
 pub(crate) struct WalWriter {
     current_segment: Arc<usize>,
-    file: Arc<Mutex<BufWriter<File>>>,
+    file: Arc<Mutex<WalFile<BufWriter<File>>>>,
     max_segment_size: usize,
     wal_dir: PathBuf,
 }
@@ -57,8 +59,33 @@ pub(crate) struct WalWriter {
 pub(crate) enum WalError {
     #[error("Failed to initalize WAL")]
     InitFailed,
-    #[error("Unable to write WAL entry")]
-    WriteFailure,
+    #[error("Unable to write WAL entry: {0}")]
+    WriteFailure(#[from] std::io::Error),
+    #[error("Unsupported WAL entry version {0}")]
+    UnsupportedVersion(u8),
+    #[error("WAL file is unusable after a corrupted write")]
+    Corrupted,
+    #[error("Unable to sync WAL dir: {0}")]
+    DirSyncFailure(std::io::Error),
+}
+
+#[derive(Debug)]
+struct WalFile<W: Write> {
+    out: W,
+    failed: bool,
+}
+
+impl<W: Write> WalFile<W> {
+    fn new(out: W) -> Self {
+        Self { out, failed: false }
+    }
+
+    fn append(&mut self, op: &Op) -> Result<usize, WalError> {
+        if self.failed {
+            return Err(WalError::Corrupted);
+        }
+        write_entry(&mut self.out, op).inspect_err(|_| self.failed = true)
+    }
 }
 
 impl WalWriter {
@@ -73,67 +100,88 @@ impl WalWriter {
             .create_new(true)
             .open(&segment_path)
         {
-            // Fsync the WAL directory so the new file's directory entry is durable.
-            let _ = File::open(path).and_then(|d| d.sync_all());
+            if let Err(e) = File::open(path).and_then(|d| d.sync_all()) {
+                let _ = std::fs::remove_file(&segment_path);
+                return Err(WalError::DirSyncFailure(e));
+            };
             Ok(Self {
                 current_segment: Arc::new(segment_no),
-                file: Arc::new(Mutex::new(BufWriter::new(wal_file))),
+                file: Arc::new(Mutex::new(WalFile::new(BufWriter::new(wal_file)))),
                 max_segment_size: MAX_SEGMENT_SIZE,
                 wal_dir: path.to_path_buf(),
             })
         } else {
             eprintln!(
                 "Attempted to create WAL file that already exists in path: {:?}",
-                &segment_path
+                segment_path
             );
             Err(WalError::InitFailed)
         }
     }
 
     pub(crate) fn write(&self, op: &Op) -> Result<usize, WalError> {
-        let mut hasher = crc32fast::Hasher::new();
-        match op {
-            Op::Put(k, v) => {
-                hasher.update(&[op.into()]);
-                hasher.update(k);
-                hasher.update(v);
-            }
-            Op::Delete(k) => {
-                hasher.update(&[op.into()]);
-                hasher.update(k);
-            }
-        };
+        self.file.lock().unwrap().append(op)
+    }
 
-        let buf = encode(WalVersion::V1, hasher.finalize(), op);
-
+    pub(crate) fn flush(&self) -> Result<(), WalError> {
         let mut file = self.file.lock().unwrap();
-        file.write(&buf).map_err(|_| WalError::WriteFailure)?;
-        Ok(buf.len())
-    }
+        if file.failed {
+            return Err(WalError::Corrupted);
+        }
 
-    pub(crate) fn flush(&self) -> std::io::Result<()> {
-        let mut guard = self.file.lock().unwrap();
-        guard.flush()?;
-        guard.get_ref().sync_data()?;
-        Ok(())
+        let result = file
+            .out
+            .flush()
+            .and_then(|_| file.out.get_ref().sync_data());
+
+        if result.is_err() {
+            file.failed = true;
+        }
+
+        Ok(result?)
     }
+}
+
+fn write_entry<W: Write>(out: &mut W, op: &Op) -> Result<usize, WalError> {
+    let mut hasher = crc32fast::Hasher::new();
+    match op {
+        Op::Put(k, v) => {
+            hasher.update(&[op.into()]);
+            hasher.update(k);
+            hasher.update(v);
+        }
+        Op::Delete(k) => {
+            hasher.update(&[op.into()]);
+            hasher.update(k);
+        }
+    };
+
+    let buf = encode(WalVersion::V2, hasher.finalize(), op);
+    out.write_all(&buf)?;
+    Ok(buf.len())
 }
 
 /// Recover all operations from a WAL directory.
 ///
 /// Stops at a checksum mismatch or an incomplete entry which is possible around crashes.
-pub(crate) fn read_ops(wal_dir: &Path) -> Vec<Op> {
+pub(crate) fn read_ops(wal_dir: &Path) -> Result<Vec<Op>, WalError> {
     let path = wal_dir.join(format!("{WAL_FILE_PREFIX}{:0>5}{WAL_FILE_EXT}", 1));
-    let data = match std::fs::read(&path) {
-        Ok(d) => d,
-        Err(_) => return vec![],
-    };
+    match std::fs::read(&path) {
+        Ok(data) => decode_ops(&data),
+        Err(_) => Ok(vec![]),
+    }
+}
 
+fn decode_ops(data: &[u8]) -> Result<Vec<Op>, WalError> {
     let mut ops = Vec::new();
-    let mut buf: &[u8] = &data;
+    let mut buf: &[u8] = data;
 
     while buf.remaining() >= 6 {
-        let _version = buf.get_u8();
+        let version = buf.get_u8();
+        if version != u8::from(WalVersion::V2) {
+            return Err(WalError::UnsupportedVersion(version));
+        }
+
         let stored_crc = buf.get_u32_le();
         let op_type = buf.get_u8();
 
@@ -143,12 +191,12 @@ pub(crate) fn read_ops(wal_dir: &Path) -> Vec<Op> {
                     break;
                 }
                 let key_len = buf.get_u16_le() as usize;
-                if buf.remaining() < key_len + 2 {
+                if buf.remaining() < key_len + 4 {
                     break;
                 }
                 let key = buf[..key_len].to_vec();
                 buf.advance(key_len);
-                let val_len = buf.get_u16_le() as usize;
+                let val_len = buf.get_u32_le() as usize;
                 if buf.remaining() < val_len {
                     break;
                 }
@@ -189,7 +237,7 @@ pub(crate) fn read_ops(wal_dir: &Path) -> Vec<Op> {
         ops.push(op);
     }
 
-    ops
+    Ok(ops)
 }
 
 fn encode(version: WalVersion, crc: u32, op: &Op) -> Vec<u8> {
@@ -206,7 +254,7 @@ fn encode(version: WalVersion, crc: u32, op: &Op) -> Vec<u8> {
             buf.put(k as &[u8]);
 
             let val_len = v.len();
-            buf.put_u16_le(val_len as u16);
+            buf.put_u32_le(val_len as u32);
             buf.put(v as &[u8]);
         }
         Op::Delete(k) => {
@@ -266,7 +314,7 @@ mod tests {
         assert!(!contents.is_empty());
 
         let mut buf: &[u8] = contents.as_ref();
-        assert_eq!(u8::from(WalVersion::V1), buf.get_u8());
+        assert_eq!(u8::from(WalVersion::V2), buf.get_u8());
 
         let mut hasher = crc32fast::Hasher::new();
         hasher.update(&[(&op_one).into()]);
@@ -281,11 +329,11 @@ mod tests {
         assert_eq!(key, &buf[..key_len]);
         buf.advance(key_len);
 
-        let value_len = buf.get_u16_le() as usize;
+        let value_len = buf.get_u32_le() as usize;
         assert_eq!(value, &buf[..value_len]);
         buf.advance(value_len);
 
-        assert_eq!(u8::from(WalVersion::V1), buf.get_u8());
+        assert_eq!(u8::from(WalVersion::V2), buf.get_u8());
 
         let mut hasher = crc32fast::Hasher::new();
         hasher.update(&[(&op_two).into()]);
@@ -314,7 +362,7 @@ mod tests {
         writer.write(&Op::Put(b"foo".to_vec(), b"bar".to_vec()))?;
         writer.flush()?;
 
-        let ops = read_ops(&path);
+        let ops = read_ops(&path)?;
         assert_eq!(ops.len(), 3);
         assert_eq!(ops[0], Op::Put(b"hello".to_vec(), b"world".to_vec()));
         assert_eq!(ops[1], Op::Delete(b"hello".to_vec()));
@@ -338,9 +386,21 @@ mod tests {
         let file = std::fs::OpenOptions::new().write(true).open(&seg)?;
         file.set_len(full_len - 3)?;
 
-        let ops = read_ops(&path);
+        let ops = read_ops(&path)?;
         assert_eq!(ops.len(), 1);
         assert_eq!(ops[0], Op::Put(b"a".to_vec(), b"1".to_vec()));
         Ok(())
+    }
+
+    #[test]
+    fn reject_v1_entries() {
+        let mut out = Vec::new();
+        write_entry(&mut out, &Op::Delete(b"key".to_vec())).unwrap();
+        out[0] = 1;
+
+        assert!(matches!(
+            decode_ops(&out),
+            Err(WalError::UnsupportedVersion(1))
+        ));
     }
 }

@@ -113,7 +113,7 @@ impl Block {
         let key = &buf[..key_len];
         buf.advance(key_len);
 
-        let val_len = buf.get_u16_le() as usize;
+        let val_len = buf.get_u32_le() as usize;
         let val = &buf[..val_len];
         buf.advance(val_len);
 
@@ -249,7 +249,7 @@ impl BlockBuilder {
     pub(crate) fn encode_pair(&mut self, key: &[u8], value: &[u8]) -> usize {
         let key_len = key.len();
         let value_len = value.len();
-        let encoded_size = key_len + value_len + (U16_SIZE * 2);
+        let encoded_size = U16_SIZE + key_len + U32_SIZE + value_len;
 
         if self.cur_block_data.len() + encoded_size >= self.max_block_size {
             let block = Block {
@@ -267,7 +267,7 @@ impl BlockBuilder {
 
         self.cur_block_data.put_u16_le(key_len as u16);
         self.cur_block_data.put(key);
-        self.cur_block_data.put_u16_le(value_len as u16);
+        self.cur_block_data.put_u32_le(value_len as u32);
         self.cur_block_data.put(value);
 
         self.key_hashes.push(seahash::hash(key));
@@ -312,8 +312,10 @@ mod tests {
         let v1 = "value_1".as_bytes();
         let k2 = "key_2".as_bytes();
         let v2 = "value_2".as_bytes();
-        // Two 2 byte length values + 5 bytes of key_1 + 7 bytes of value_1 = 16
-        let expected_offsets: Vec<u16> = vec![0, 16];
+
+        // 2 byte key length + 5 bytes of key_1
+        // + 4 byte value length + 7 bytes of value_1 = 18
+        let expected_offsets: Vec<u16> = vec![0, 18];
 
         builder.encode_pair(k1, v1);
         builder.encode_pair(k2, v2);
@@ -322,11 +324,11 @@ mod tests {
         let mut expected_data = Vec::new();
         expected_data.put_u16_le(k1.len() as u16);
         expected_data.put(k1);
-        expected_data.put_u16_le(v1.len() as u16);
+        expected_data.put_u32_le(v1.len() as u32);
         expected_data.put(v1);
         expected_data.put_u16_le(k2.len() as u16);
         expected_data.put(k2);
-        expected_data.put_u16_le(v2.len() as u16);
+        expected_data.put_u32_le(v2.len() as u32);
         expected_data.put(v2);
 
         assert!(!blocks.is_empty());
