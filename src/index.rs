@@ -284,7 +284,7 @@ mod tests {
         for block in &blocks {
             let key_len = buf.get_u16_le() as usize;
             let key = buf[..key_len].to_vec();
-            buf.advance(key_len as usize);
+            buf.advance(key_len);
 
             let block_offset = buf.get_u64_le();
             let key_offset = buf.get_u16_le();

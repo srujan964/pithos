@@ -216,7 +216,7 @@ pub(crate) struct BlockBuilder {
     cur_block_data: Vec<u8>,
     offsets: Vec<u16>,
     key_hashes: Vec<u64>,
-    max_block_size: usize,
+    size_limit: usize,
 }
 
 #[derive(thiserror::Error, Debug, PartialEq)]
@@ -234,7 +234,7 @@ impl BlockBuilder {
             cur_block_data: vec![],
             offsets: vec![],
             key_hashes: vec![],
-            max_block_size: block_size,
+            size_limit: block_size,
         }
     }
 
@@ -251,7 +251,9 @@ impl BlockBuilder {
         let value_len = value.len();
         let encoded_size = U16_SIZE + key_len + U32_SIZE + value_len;
 
-        if self.cur_block_data.len() + encoded_size >= self.max_block_size {
+        if !self.cur_block_data.is_empty()
+            && self.cur_block_data.len() + encoded_size >= self.size_limit
+        {
             let block = Block {
                 id: self.num,
                 data: self.cur_block_data.clone(),
@@ -385,5 +387,16 @@ mod tests {
         assert!(actual.is_err());
         let err = actual.unwrap_err();
         assert_eq!(err, DecodingError::InaccessibleOffset);
+    }
+
+    #[test]
+    fn close_current_block_only_if_nonempty() {
+        let mut builder = BlockBuilder::init(1, 4 * 1024);
+        let k = "key_1".as_bytes();
+        let v = vec![b'$'; 5120];
+        builder.encode_pair(k, v.as_ref());
+        let blocks = builder.build();
+
+        assert!(!blocks.is_empty());
     }
 }

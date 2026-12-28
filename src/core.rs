@@ -368,7 +368,7 @@ where
         if let Some(value) = state.memtable.get(&key) {
             found(value)
         } else {
-            for frozen_table in state.frozen.clone() {
+            for frozen_table in state.frozen.iter().rev() {
                 if let Some(value) = frozen_table.get(&key) {
                     return found(value);
                 }
@@ -445,7 +445,7 @@ where
                 .scan(lower_bound.clone(), upper_bound.clone()),
         );
 
-        for memtable in state.frozen.iter() {
+        for memtable in state.frozen.iter().rev() {
             iters.push_back(memtable.scan(lower_bound.clone(), upper_bound.clone()));
         }
 
@@ -862,6 +862,27 @@ mod tests {
             storage.put(large_key.clone(), Bytes::from("value")),
             Err(OrchestrationError::KeyTooLarge),
         ))
+    }
+
+    #[test]
+    fn reads_prefer_the_newest_memtable() {
+        let dir = TempDir::new().unwrap();
+        let storage = init_storage::<Memtable>(512, dir.path());
+        let key = Bytes::from("key_1");
+        let old = Bytes::from(vec![b'o'; 1024]);
+        let new = Bytes::from(vec![b'n'; 1024]);
+
+        storage.put(key.clone(), old).unwrap();
+        storage.delete(key.clone()).unwrap();
+        storage.put(key.clone(), new.clone()).unwrap();
+
+        let state = storage.state.load();
+        assert_eq!(state.frozen.len(), 2, "both memtables should be frozen");
+
+        assert_eq!(storage.get(key.clone()).unwrap(), new);
+
+        let scanned: Vec<_> = storage.scan(key.clone(), key.clone()).unwrap().collect();
+        assert_eq!(scanned, vec![(key, Value::Plain(new))]);
     }
 
     #[test]

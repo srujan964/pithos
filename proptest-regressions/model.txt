@@ -8,3 +8,4 @@ cc 7aaa1cf746a2b3252f69205cb12989d4dd1df07934ac62cb70385dad628833b8 # shrinks to
 cc 61d5581bdc204b18400dcbbaab044020dec6b98af79f08c8a66ff8a3c06f13f7 # shrinks to ops = [Put(0, 4000), DeleteAll, Flush, Compact]
 cc 4731fea1c94aa6994ff45ff30231e99b2ba627ddea27cf5eec80b5bb86767563 # shrinks to ops = [Put(0, 70000), Reopen]
 cc ce4d31eaab2702eb9602baf2f35af7344ec934edc2151b4b19148faae1e26686 # shrinks to ops = [Put(0, 4083), Flush]
+cc 680e3e6c6f73760d30dfecca445d3325d1f7861e0d57b52b7a232ca40454cca1 # shrinks to ops = [Put(0, 4000), DeleteAll, Put(0, 4000), Get(0)]

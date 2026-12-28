@@ -141,7 +141,7 @@ mod tests {
         manifest.add_record(compaction_record.clone())?;
 
         let (_, records) = Manifest::recover(dir_path)?;
-        let expected_records = vec![memtable_record, flush_record, compaction_record];
+        let expected_records = [memtable_record, flush_record, compaction_record];
 
         assert_eq!(expected_records.len(), records.len());
 

@@ -46,7 +46,7 @@ impl SSTableIterator {
         let block_iter: BlockIterator = match table.block_iter_by_offset(block_info.clone()) {
             Ok(iter) => iter,
             Err(_) => {
-                eprintln!("Failed to create block iter: {:?}", &block_info);
+                eprintln!("Failed to create block iter: {:?}", block_info);
                 return Err(SSTableIterError::InitFailed);
             }
         };

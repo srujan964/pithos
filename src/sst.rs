@@ -226,7 +226,7 @@ impl SSTableData {
                     last_key: last.to_vec(),
                     num_blks: blocks.len() as u16,
                     count_per_blk: blocks.iter().map(|blk| blk.num_entries).collect(),
-                    block_offsets: block_offsets,
+                    block_offsets,
                 };
 
                 let magic = vec![0x48, 0x6f, 0x70, 0x65];
@@ -557,7 +557,7 @@ mod tests {
         let _ = table.put(&k2, &v2);
         let _ = table.put(&k3, &v3);
 
-        let result = table.flush(path.join(format!("sst-file.sst")));
+        let result = table.flush(path.join("sst-file.sst"));
         assert!(result.is_ok());
 
         let unknown_key = Bytes::from("4");
