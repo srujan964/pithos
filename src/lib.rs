@@ -13,6 +13,8 @@ mod index;
 mod iterator;
 mod manifest;
 mod memtable;
+#[cfg(test)]
+mod model;
 mod sst;
 mod types;
 mod wal;
