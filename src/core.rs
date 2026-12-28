@@ -2,9 +2,10 @@ use crate::compaction::{CompactionOptions, fifo, level::LeveledCompactionOptions
 use crate::iterator::CombinedIterator;
 use crate::iterator::merge_iterator::{MergeIterator, MultiMergeIterator};
 use crate::manifest::{MANIFEST_FILE, Manifest, ManifestRecord};
-use crate::memtable::{self, Buffer, MemtableIterator, TableOptions};
+use crate::memtable::{self, InMemoryBuffer, MemtableIterator, TableOptions};
 use crate::sst::iterator::{ConcatenatingIterator, SSTableIterError, SSTableIterator};
 use crate::sst::{SST_FILE_PREFIX, SSTable, SSTableError};
+use crate::types::Value;
 use crate::wal;
 
 use arc_swap::ArcSwap;
@@ -53,7 +54,7 @@ pub(crate) struct State<B> {
     pub(crate) sstables: HashMap<usize, Arc<SSTable>>,
 }
 
-impl<B: Buffer> State<B> {
+impl<B: InMemoryBuffer> State<B> {
     fn freeze(&self, _state_lock: &MutexGuard<'_, ()>, new_memtable: B) -> Self {
         let old = Arc::clone(&self.memtable);
 
@@ -106,7 +107,7 @@ pub(crate) struct CoreStorage<B> {
 
 impl<B> CoreStorage<B>
 where
-    B: Buffer + Clone + Send + Sync + 'static,
+    B: InMemoryBuffer + Clone + Send + Sync + 'static,
 {
     pub(crate) fn open(options: Option<CoreOptions>) -> Result<Arc<Self>, OrchestrationError> {
         let inner = Arc::new(CoreStorageInner::open(options));
@@ -184,6 +185,8 @@ pub(crate) struct CoreStorageInner<B> {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OrchestrationError {
+    #[error("Key not present")]
+    KeyNotFound,
     #[error("Data directory unavailable")]
     MissingDataDir,
     #[error("Underlying storage system unavailable")]
@@ -202,7 +205,7 @@ pub(crate) enum OrchestrationError {
 
 impl<B> CoreStorageInner<B>
 where
-    B: Buffer + Clone + Send + Sync + 'static,
+    B: InMemoryBuffer + Clone + Send + Sync + 'static,
 {
     pub(crate) fn open(options: Option<CoreOptions>) -> Self {
         let options = options.unwrap_or_default();
@@ -340,13 +343,17 @@ where
 
     pub(crate) fn get(&self, key: Bytes) -> Result<Bytes, OrchestrationError> {
         let state = self.state.load();
+        let found = |value: Value| match value {
+            Value::Plain(v) => Ok(v),
+            Value::Tombstone => Err(OrchestrationError::KeyNotFound),
+        };
 
         if let Some(value) = state.memtable.get(&key) {
-            Ok(value)
+            found(value)
         } else {
-            for immutable_table in state.frozen.clone() {
-                if let Some(value) = immutable_table.get(&key) {
-                    return Ok(value);
+            for frozen_table in state.frozen.clone() {
+                if let Some(value) = frozen_table.get(&key) {
+                    return found(value);
                 }
             }
 
@@ -359,7 +366,7 @@ where
                     match sst.fetch(&key) {
                         Ok(v) => return Ok(v),
                         Err(SSTableError::NonexistentKey) => {
-                            return Err(OrchestrationError::Unavailable);
+                            return Err(OrchestrationError::KeyNotFound);
                         }
                         Err(_) => {}
                     }
@@ -378,7 +385,7 @@ where
                             match sst.fetch(&key) {
                                 Ok(v) => return Ok(v),
                                 Err(SSTableError::NonexistentKey) => {
-                                    return Err(OrchestrationError::Unavailable);
+                                    return Err(OrchestrationError::KeyNotFound);
                                 }
                                 Err(_) => {}
                             }
@@ -388,7 +395,7 @@ where
                 }
             }
 
-            Err(OrchestrationError::Unavailable)
+            Err(OrchestrationError::KeyNotFound)
         }
     }
 
@@ -732,7 +739,7 @@ mod tests {
     const TEST_KEY: &str = "test_key";
     const TEST_VALUE: &str = "test_value";
 
-    impl Buffer for TestMemtable {
+    impl InMemoryBuffer for TestMemtable {
         fn create(_id: usize, _options: Option<TableOptions>) -> Self {
             TestMemtable { size: 0 }
         }
@@ -762,9 +769,9 @@ mod tests {
             }
         }
 
-        fn get(&self, key: &Bytes) -> Option<Bytes> {
+        fn get(&self, key: &Bytes) -> Option<Value> {
             if key.eq(TEST_KEY) {
-                Some(Bytes::from(TEST_VALUE))
+                Some(Value::Plain(Bytes::from(TEST_VALUE)))
             } else {
                 None
             }
@@ -774,12 +781,12 @@ mod tests {
             todo!()
         }
 
-        fn flush(&self, path: PathBuf) -> Result<SSTable, MemError> {
+        fn flush(&self, _path: PathBuf) -> Result<SSTable, MemError> {
             todo!()
         }
     }
 
-    fn init_storage<B: Buffer + Clone + Send + Sync + 'static>(
+    fn init_storage<B: InMemoryBuffer + Clone + Send + Sync + 'static>(
         size: usize,
         path: PathBuf,
     ) -> CoreStorageInner<B> {
@@ -829,7 +836,7 @@ mod tests {
         #[derive(Clone)]
         struct SmallMemtable {}
 
-        impl Buffer for SmallMemtable {
+        impl InMemoryBuffer for SmallMemtable {
             fn create(_id: usize, _options: Option<TableOptions>) -> Self {
                 SmallMemtable {}
             }
@@ -854,7 +861,7 @@ mod tests {
                 todo!()
             }
 
-            fn get(&self, _key: &Bytes) -> Option<Bytes> {
+            fn get(&self, _key: &Bytes) -> Option<Value> {
                 todo!()
             }
 
@@ -862,7 +869,7 @@ mod tests {
                 todo!()
             }
 
-            fn flush(&self, path: PathBuf) -> Result<SSTable, MemError> {
+            fn flush(&self, _path: PathBuf) -> Result<SSTable, MemError> {
                 todo!()
             }
         }

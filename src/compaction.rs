@@ -15,9 +15,9 @@ use crate::{
         StorageIter,
         merge_iterator::{MergeIterator, MultiMergeIterator},
     },
-    memtable::Buffer,
+    memtable::InMemoryBuffer,
     sst::{
-        self, SSTable,
+        self, SSTable, SSTableError,
         iterator::{ConcatenatingIterator, SSTableIterator},
     },
     types::Value,
@@ -126,7 +126,7 @@ impl FileMetadata {
     }
 }
 
-impl<B: Buffer + Clone + Sync + Send + 'static> CoreStorageInner<B> {
+impl<B: InMemoryBuffer + Clone + Sync + Send + 'static> CoreStorageInner<B> {
     pub(crate) fn generate_compaction_task(&self, state: &State<B>) -> Option<CompactionTask> {
         match &self.options.compaction_opts {
             CompactionOptions::Leveled(opts) => {
@@ -157,6 +157,7 @@ impl<B: Buffer + Clone + Sync + Send + 'static> CoreStorageInner<B> {
             compact_to_bottom_level,
         ) {
             Ok(sst) => Arc::new(sst),
+            Err(SSTableError::EmptyTable) => return Ok(vec![]),
             Err(e) => {
                 eprintln!("Error buildling SST: {:?}", e);
                 return Err(OrchestrationError::CompactionFailedToBuildSST);
@@ -337,7 +338,9 @@ impl<B: Buffer + Clone + Sync + Send + 'static> CoreStorageInner<B> {
         // let open_all_ssts re-sort after loading.
         if new_lower.iter().all(|id| state.sstables.contains_key(id)) {
             new_lower.sort_by(|a, b| {
-                state.sstables[a].first_key().cmp(state.sstables[b].first_key())
+                state.sstables[a]
+                    .first_key()
+                    .cmp(state.sstables[b].first_key())
             });
         }
 
@@ -358,9 +361,15 @@ impl<B: Buffer + Clone + Sync + Send + 'static> CoreStorageInner<B> {
                 state.levels[0].1.extend(files);
                 // sstables is empty during manifest replay; skip the sort here and
                 // let open_all_ssts re-sort after loading.
-                if state.levels[0].1.iter().all(|id| state.sstables.contains_key(id)) {
+                if state.levels[0]
+                    .1
+                    .iter()
+                    .all(|id| state.sstables.contains_key(id))
+                {
                     state.levels[0].1.sort_by(|a, b| {
-                        state.sstables[a].first_key().cmp(state.sstables[b].first_key())
+                        state.sstables[a]
+                            .first_key()
+                            .cmp(state.sstables[b].first_key())
                     });
                 }
                 (state, vec![])

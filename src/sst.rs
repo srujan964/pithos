@@ -125,6 +125,8 @@ pub(crate) enum SSTableError {
     EmptyBlock(#[from] BlockIterError),
     #[error("Key does not exist in this block")]
     NonexistentKey,
+    #[error("Table has no entries")]
+    EmptyTable,
 }
 
 struct WriteableSSTable {
@@ -189,12 +191,27 @@ impl SSTableData {
         index_builder: &mut IndexBuilder,
         path: PathBuf,
     ) -> Result<SSTable, SSTableError> {
+        let mut data = Self::build(id, block_builder, index_builder)?;
+        let mut writer = WriteableSSTable::create(&path)?;
+
+        let _bytes_written = writer.write(&mut data)?;
+        let read_only_file = OpenOptions::new().read(true).open(&path)?;
+
+        let sst = SSTable::open(id, &path, Arc::new(read_only_file))?;
+        Ok(sst)
+    }
+
+    fn build(
+        id: usize,
+        block_builder: &mut BlockBuilder,
+        index_builder: &mut IndexBuilder,
+    ) -> Result<Self, SSTableError> {
         let blocks: Vec<Block> = block_builder.build();
         let index_start_offset = blocks.iter().map(|b| b.data_length()).sum::<usize>() as u64;
         let index = index_builder.build(index_start_offset);
         let filter = Bloom::build(block_builder.key_hashes());
 
-        let data = match (index.first_key(), index.last_key()) {
+        match (index.first_key(), index.last_key()) {
             (Some(first), Some(last)) => {
                 let mut block_offsets: Vec<u64> = vec![];
                 let mut cumulative: u64 = 0;
@@ -228,17 +245,8 @@ impl SSTableData {
                     footer,
                 })
             }
-            (_, _) => Err(SSTableError::InitFailed),
-        };
-
-        let mut data = data?;
-        let mut writer = WriteableSSTable::create(&path)?;
-
-        let _bytes_written = writer.write(&mut data)?;
-        let read_only_file = OpenOptions::new().read(true).open(&path)?;
-
-        let sst = SSTable::open(id, &path, Arc::new(read_only_file))?;
-        Ok(sst)
+            (_, _) => Err(SSTableError::EmptyTable),
+        }
     }
 }
 
@@ -394,8 +402,7 @@ impl SSTable {
         let offset_data_start = block_size - offset_data_size;
         let block_info = BlockInfo::new(block_idx, block_start, block_size as u64);
 
-        let block =
-            self.load_block(block_info, offset_data_start, num_entries as usize)?;
+        let block = self.load_block(block_info, offset_data_start, num_entries as usize)?;
 
         match BlockIterator::new(Arc::new(block)) {
             Ok(iter) => Ok(iter),
@@ -472,7 +479,7 @@ mod tests {
     use std::{fs::OpenOptions, path::PathBuf, sync::Arc};
 
     use crate::{
-        memtable::{Buffer, Memtable, MemtableIterator},
+        memtable::{InMemoryBuffer, Memtable, MemtableIterator},
         sst::{SSTable, build_sstable},
     };
     use bytes::Bytes;

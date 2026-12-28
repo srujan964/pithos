@@ -102,24 +102,15 @@ impl<I: StorageIter<KeyVal = (Bytes, Value)>> Iterator for MergeIterator<I> {
                 })
             }
 
-            if let Some(last) = &self.last_key {
-                if *last == key {
-                    continue;
-                }
+            if let Some(last) = &self.last_key
+                && *last == key
+            {
+                continue;
             }
 
             self.last_key = Some(key.clone());
-
-            match value {
-                Value::Tombstone => {
-                    continue;
-                }
-                Value::Plain(_) => {
-                    return Some((key.clone(), value.clone()));
-                }
-            }
+            return Some((key, value));
         }
-
         None
     }
 }
@@ -312,6 +303,10 @@ mod tests {
         );
         assert_eq!(
             *result_iter.next().unwrap(),
+            (Bytes::from("key_2"), Value::Tombstone)
+        );
+        assert_eq!(
+            *result_iter.next().unwrap(),
             (
                 Bytes::from("key_3"),
                 Value::Plain(Bytes::from("key_3_value"))
@@ -356,6 +351,10 @@ mod tests {
 
         assert_eq!(
             *result_iter.next().unwrap(),
+            (Bytes::from("key_2"), Value::Tombstone)
+        );
+        assert_eq!(
+            *result_iter.next().unwrap(),
             (
                 Bytes::from("key_3"),
                 Value::Plain(Bytes::from("key_3_value"))
@@ -383,8 +382,7 @@ mod tests {
         let iter = MergeIterator::new(iters);
 
         let result: Vec<_> = iter.collect();
-
-        assert!(result.is_empty());
+        assert_eq!(result, vec![(Bytes::from("key_1"), Value::Tombstone)]);
     }
 
     #[test]
@@ -440,6 +438,7 @@ mod tests {
             result,
             vec![
                 (Bytes::from("key_1"), Value::Plain(Bytes::from("v1"))),
+                (Bytes::from("key_2"), Value::Tombstone),
                 (Bytes::from("key_3"), Value::Plain(Bytes::from("v3")))
             ]
         );

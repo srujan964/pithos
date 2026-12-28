@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     compaction::level::{self, LeveledCompactionOptions},
     core::State,
-    memtable::Buffer,
+    memtable::InMemoryBuffer,
 };
 
 #[derive(Clone, Debug)]
@@ -35,7 +35,7 @@ pub(crate) enum TieredTask {
     ColdEvict { files: Vec<usize> },
 }
 
-pub(crate) fn pick_compaction<B: Buffer + Clone + Sync + Send + 'static>(
+pub(crate) fn pick_compaction<B: InMemoryBuffer + Clone + Sync + Send + 'static>(
     state: &State<B>,
     opts: &FIFOCompactionOptions,
 ) -> Option<TieredTask> {
@@ -176,14 +176,15 @@ mod tests {
         core::State,
         filter::{Filter, bloom::Bloom},
         index::Index,
-        memtable::{Buffer, MemError, MemtableIterator, TableOptions},
+        memtable::{InMemoryBuffer, MemError, MemtableIterator, TableOptions},
         sst::SSTable,
+        types::Value,
     };
 
     #[derive(Clone, Debug)]
     struct TestMemtable;
 
-    impl Buffer for TestMemtable {
+    impl InMemoryBuffer for TestMemtable {
         fn create(_: usize, _: Option<TableOptions>) -> Self {
             TestMemtable
         }
@@ -199,7 +200,7 @@ mod tests {
         fn delete(&self, _: &Bytes) -> Result<(), MemError> {
             unimplemented!()
         }
-        fn get(&self, _: &Bytes) -> Option<Bytes> {
+        fn get(&self, _: &Bytes) -> Option<Value> {
             None
         }
         fn scan(&self, _: Bound<Bytes>, _: Bound<Bytes>) -> MemtableIterator {

@@ -94,7 +94,7 @@ impl Memtable {
     }
 }
 
-pub(crate) trait Buffer {
+pub(crate) trait InMemoryBuffer {
     fn create(id: usize, options: Option<TableOptions>) -> Self;
 
     fn id(&self) -> usize;
@@ -105,14 +105,14 @@ pub(crate) trait Buffer {
 
     fn delete(&self, key: &Bytes) -> Result<(), MemError>;
 
-    fn get(&self, key: &Bytes) -> Option<Bytes>;
+    fn get(&self, key: &Bytes) -> Option<Value>;
 
     fn scan(&self, start: Bound<Bytes>, end: Bound<Bytes>) -> MemtableIterator;
 
     fn flush(&self, path: PathBuf) -> Result<SSTable, MemError>;
 }
 
-impl Buffer for Memtable {
+impl InMemoryBuffer for Memtable {
     fn create(id: usize, options: Option<TableOptions>) -> Self {
         let options = options.unwrap_or_default();
 
@@ -159,11 +159,8 @@ impl Buffer for Memtable {
         Ok(self.size.load(Ordering::SeqCst))
     }
 
-    fn get(&self, key: &Bytes) -> Option<Bytes> {
-        self.store.get(key).and_then(|entry| match entry.value() {
-            Value::Plain(val) => Some(val.clone()),
-            Value::Tombstone => None,
-        })
+    fn get(&self, key: &Bytes) -> Option<Value> {
+        self.store.get(key).map(|entry| entry.value().clone())
     }
 
     fn delete(&self, key: &Bytes) -> Result<(), MemError> {
@@ -269,7 +266,7 @@ mod tests {
 
         let val = table.get(&key);
         assert!(val.is_some());
-        assert_eq!(val.unwrap(), value);
+        assert_eq!(val.unwrap(), Value::Plain(value));
     }
 
     #[test]
@@ -287,7 +284,8 @@ mod tests {
         assert!(result.is_ok());
 
         let get_result = table.get(&key);
-        assert!(get_result.is_none());
+        assert!(get_result.is_some());
+        assert_eq!(get_result.unwrap(), Value::Tombstone);
     }
 
     #[test]

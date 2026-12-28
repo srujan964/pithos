@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     compaction::{FileMetadata, Level},
     core::State,
-    memtable::Buffer,
+    memtable::InMemoryBuffer,
 };
 
 #[derive(Clone, Debug)]
@@ -38,7 +38,7 @@ fn overlapping_ssts(level_ssts: &[FileMetadata], range: (&[u8], &[u8])) -> Vec<u
         .collect()
 }
 
-fn compact_l0<B: Buffer + Clone + Sync + Send + 'static>(
+fn compact_l0<B: InMemoryBuffer + Clone + Sync + Send + 'static>(
     state: &State<B>,
     higher_levels: &[Level],
     target_level: usize,
@@ -83,7 +83,7 @@ fn compact_to_lower_level(target_level: usize, levels: &[Level]) -> Option<Task>
 }
 
 // Compute target sizes of L1+ files.
-fn compute_level_sizes<B: Buffer + Clone + Sync + Send + 'static>(
+fn compute_level_sizes<B: InMemoryBuffer + Clone + Sync + Send + 'static>(
     state: &State<B>,
     opts: &LeveledCompactionOptions,
 ) -> (Vec<Level>, usize) {
@@ -120,7 +120,7 @@ fn compute_level_sizes<B: Buffer + Clone + Sync + Send + 'static>(
     (levels, target_level)
 }
 
-pub(crate) fn pick_compaction<B: Buffer + Clone + Sync + Send + 'static>(
+pub(crate) fn pick_compaction<B: InMemoryBuffer + Clone + Sync + Send + 'static>(
     state: &State<B>,
     opts: &LeveledCompactionOptions,
 ) -> Option<Task> {
@@ -168,8 +168,9 @@ mod tests {
         core::State,
         filter::{Filter, bloom::Bloom},
         index::Index,
-        memtable::{Buffer, MemError, MemtableIterator, TableOptions},
+        memtable::{InMemoryBuffer, MemError, MemtableIterator, TableOptions},
         sst::SSTable,
+        types::Value,
     };
 
     #[derive(Clone, Debug)]
@@ -177,7 +178,7 @@ mod tests {
         size: usize,
     }
 
-    impl Buffer for TestMemtable {
+    impl InMemoryBuffer for TestMemtable {
         fn create(_id: usize, _options: Option<TableOptions>) -> Self {
             TestMemtable { size: 0 }
         }
@@ -190,15 +191,15 @@ mod tests {
             self.size
         }
 
-        fn put(&self, key: &Bytes, value: &Bytes) -> Result<usize, MemError> {
+        fn put(&self, _key: &Bytes, _value: &Bytes) -> Result<usize, MemError> {
             todo!()
         }
 
-        fn delete(&self, key: &Bytes) -> Result<(), MemError> {
+        fn delete(&self, _key: &Bytes) -> Result<(), MemError> {
             todo!()
         }
 
-        fn get(&self, key: &Bytes) -> Option<Bytes> {
+        fn get(&self, _key: &Bytes) -> Option<Value> {
             todo!()
         }
 
@@ -206,7 +207,7 @@ mod tests {
             todo!()
         }
 
-        fn flush(&self, path: PathBuf) -> Result<SSTable, MemError> {
+        fn flush(&self, _path: PathBuf) -> Result<SSTable, MemError> {
             todo!()
         }
     }

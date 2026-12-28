@@ -77,10 +77,7 @@ impl Iterator for SSTableIterator {
 
         if self.cur_block_iter.is_none() {
             self.cur_block_iter = self.table.block_iter(self.block_idx).ok();
-
-            if self.cur_block_iter.is_none() {
-                return None;
-            }
+            self.cur_block_iter.as_ref()?;
         }
 
         // Current block iterator can possibly be exhausted, so capture it first.

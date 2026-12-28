@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 7aaa1cf746a2b3252f69205cb12989d4dd1df07934ac62cb70385dad628833b8 # shrinks to ops = [Put(0, 1), Put(17, 1), Flush, Scan(1, 1)]
+cc 61d5581bdc204b18400dcbbaab044020dec6b98af79f08c8a66ff8a3c06f13f7 # shrinks to ops = [Put(0, 4000), DeleteAll, Flush, Compact]
+cc 4731fea1c94aa6994ff45ff30231e99b2ba627ddea27cf5eec80b5bb86767563 # shrinks to ops = [Put(0, 70000), Reopen]
