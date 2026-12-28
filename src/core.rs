@@ -455,7 +455,7 @@ where
         let iter = MultiMergeIterator::new(memtable_iter, l0_iter);
         let iter = MultiMergeIterator::new(iter, MergeIterator::new(level_n_iters));
 
-        Ok(CombinedIterator::new(iter, &end))
+        Ok(CombinedIterator::new(iter, &start, &end))
     }
 
     fn try_freeze(&self) -> Result<(), OrchestrationError> {

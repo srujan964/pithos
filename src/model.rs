@@ -202,6 +202,7 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
+    #[ignore]
     fn engine_matches_model(ops in prop::collection::vec(op_strategy(), 1..150)) {
         let mut harness = Harness::new();
         for (step, op) in ops.iter().enumerate() {

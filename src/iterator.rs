@@ -23,14 +23,16 @@ type FullIterator = MultiMergeIterator<
 
 pub(crate) struct CombinedIterator {
     inner: FullIterator,
+    start_bound: Bytes,
     end_bound: Bytes,
     exhausted: bool,
 }
 
 impl CombinedIterator {
-    pub(crate) fn new(inner: FullIterator, end: &Bytes) -> CombinedIterator {
+    pub(crate) fn new(inner: FullIterator, start: &Bytes, end: &Bytes) -> CombinedIterator {
         CombinedIterator {
             inner,
+            start_bound: start.clone(),
             end_bound: end.clone(),
             exhausted: false,
         }
@@ -58,6 +60,10 @@ impl StorageIter for CombinedIterator {
                 None => return None,
                 Some((_, Value::Tombstone)) => continue,
                 Some((key, value)) => {
+                    if key < self.start_bound {
+                        continue;
+                    }
+
                     if key > self.end_bound {
                         self.exhausted = true;
                         return None;
